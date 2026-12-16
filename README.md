@@ -1,5 +1,11 @@
 # Hybrid AdBlocker AI (Windows 11)
 
+[![CI](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RYUKxAYU/AdBlocker-Hybrid-AI)](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+> **Quick Download:** Prebuilt Windows 11 (x64) binaries (`hybrid-adblocker-v1.0.0-win64.zip`) and SHA-256 `checksums.txt` are available on the [GitHub Releases](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases) page — no Rust, Go, or Node.js installation required to run.
+
 A three-layer Windows 11 ad, tracker, popunder, and fake download-overlay blocker combining:
 
 1. **Rust Core Engine (`rust-engine/` -> `filter_engine.dll`)** — Thread-safe (`Arc<RwLock<...>>`) reversed domain suffix trie + Aho-Corasick matcher supporting EasyList network/exception (`@@`) rules, hosts files (`0.0.0.0` / `127.0.0.1`), and cosmetic selectors via a strict C-ABI.
@@ -98,3 +104,9 @@ go build -o adblocker.exe .
 cd ..
 node --test js-extension\tests\guard.test.js
 ```
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

@@ -83,6 +83,9 @@ foreach ($f in @("manifest.json", "guard_core.js", "content_guard.js", "backgrou
 Copy-Item (Join-Path $RepoRoot "install.ps1") (Join-Path $BundleDir "install.ps1") -Force
 Copy-Item (Join-Path $RepoRoot "uninstall.ps1") (Join-Path $BundleDir "uninstall.ps1") -Force
 Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $BundleDir "README.md") -Force
+if (Test-Path (Join-Path $RepoRoot "LICENSE")) {
+    Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $BundleDir "LICENSE") -Force
+}
 
 # Verify packaged binary with --dry-run --self-test before generating checksums
 Write-Host "=== [5/6] Running release bundle --dry-run --self-test & generating SHA-256 checksums.txt ==="
@@ -99,6 +102,7 @@ $filesToHash = @(
     "install.ps1",
     "uninstall.ps1",
     "README.md",
+    "LICENSE",
     "js-extension\manifest.json",
     "js-extension\guard_core.js",
     "js-extension\content_guard.js",
@@ -116,6 +120,7 @@ foreach ($relPath in $filesToHash) {
 }
 
 $ChecksumsPath = Join-Path $BundleDir "checksums.txt"
+$DistChecksumsPath = Join-Path $DistRoot "checksums.txt"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllLines($ChecksumsPath, $checksumLines, $utf8NoBom)
 
@@ -129,4 +134,12 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 )
 
 $zipInfo = Get-Item $ZipPath
+$zipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$releaseChecksumLines = New-Object System.Collections.Generic.List[string]
+$releaseChecksumLines.Add("$zipHash  $($zipInfo.Name)")
+foreach ($line in $checksumLines) {
+    $releaseChecksumLines.Add($line)
+}
+[System.IO.File]::WriteAllLines($DistChecksumsPath, $releaseChecksumLines, $utf8NoBom)
 Write-Host "Release package ready: $($zipInfo.FullName) ($($zipInfo.Length) bytes)"
+Write-Host "Release checksums:     $DistChecksumsPath"
