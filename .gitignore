@@ -1,0 +1,25 @@
+# Environment & internal agent/spec docs
+.env
+AGENTS.md
+agent.md
+CONTRACT.md
+agy.md
+
+# Rust build artifacts
+rust-engine/target/
+**/*.rs.bk
+
+# Go build artifacts & copied DLL
+go-daemon/adblocker.exe
+go-daemon/filter_engine.dll
+
+# Node / JS test dependencies
+node_modules/
+
+# Distribution & packaged release outputs
+dist/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+*.log

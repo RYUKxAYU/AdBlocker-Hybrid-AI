@@ -1,0 +1,7 @@
+! Title: hybrid-adblocker Default Whitelist (Exceptions)
+! Exception rules always take precedence over block rules.
+
+@@||allowed.doubleclick.net^
+@@||safe.ads.example.com^
+@@||github.com^
+@@||cloudflare.com^
