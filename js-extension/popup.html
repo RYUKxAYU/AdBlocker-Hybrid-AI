@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Hybrid AdBlocker AI</title>
+  <style>
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      width: 280px;
+      margin: 0;
+      padding: 14px;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 10px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #334155;
+    }
+    .badge.ok {
+      background: #15803d;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .card {
+      background: #1e293b;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .label {
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .value {
+      font-size: 18px;
+      font-weight: 600;
+      margin-top: 2px;
+    }
+    button {
+      width: 100%;
+      padding: 8px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #1d4ed8;
+    }
+  </style>
+</head>
+<body>
+  <h1>
+    Hybrid AdBlocker
+    <span id="status-badge" class="badge">Checking...</span>
+  </h1>
+  <div class="grid">
+    <div class="card">
+      <div class="label">DNS Blocked</div>
+      <div id="dns-blocked" class="value">0</div>
+    </div>
+    <div class="card">
+      <div class="label">IPC Blocked</div>
+      <div id="ipc-blocked" class="value">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Overlays Neutralized</div>
+      <div id="overlays-count" class="value">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Popunders Blocked</div>
+      <div id="popunders-count" class="value">0</div>
+    </div>
+  </div>
+  <button id="reload-btn" type="button">Reload Filter Rules</button>
+  <script src="popup.js"></script>
+</body>
+</html>

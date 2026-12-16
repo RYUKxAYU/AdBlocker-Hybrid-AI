@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Hybrid AdBlocker AI",
+  "version": "1.0.0",
+  "description": "Windows 11 hybrid ad, tracker, popunder, and fake download overlay blocker backed by Rust + Go Native Messaging.",
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "guard_core.js",
+        "content_guard.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "Hybrid AdBlocker AI",
+    "default_popup": "popup.html"
+  }
+}

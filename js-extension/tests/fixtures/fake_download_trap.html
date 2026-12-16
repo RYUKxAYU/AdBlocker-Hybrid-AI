@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Fake Download Trap Test Fixture</title>
+</head>
+<body>
+  <main>
+    <a id="real-download" href="file.zip" download>Download</a>
+    <div id="click-hijacker" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; z-index: 9999;"></div>
+    <a id="blank-trap" href="https://popads.net/redirect" target="_blank" style="position: absolute; opacity: 0; z-index: 5000;"></a>
+  </main>
+  <script>
+    document.addEventListener("click", function () {
+      window.open("https://ads.example.com");
+    }, { once: true });
+  </script>
+</body>
+</html>
