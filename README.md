@@ -6,7 +6,7 @@
 
 > **Quick Download:** Prebuilt Windows 11 (x64) binaries (`hybrid-adblocker-v1.0.0-win64.zip`) and SHA-256 `checksums.txt` are available on the [GitHub Releases](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases) page — no Rust, Go, or Node.js installation required to run.
 
-A three-layer Windows 11 ad, tracker, popunder, and fake download-overlay blocker combining:
+A three-layer Windows 11 ads, tracker, popunder, and fake download-overlay blocker combining:
 
 1. **Rust Core Engine (`rust-engine/` -> `filter_engine.dll`)** — Thread-safe (`Arc<RwLock<...>>`) reversed domain suffix trie + Aho-Corasick matcher supporting EasyList network/exception (`@@`) rules, hosts files (`0.0.0.0` / `127.0.0.1`), and cosmetic selectors via a strict C-ABI.
 2. **Go Windows Orchestrator (`go-daemon/` -> `adblocker.exe`)** — Zero-cgo (`CGO_ENABLED=0`) Windows daemon loading `filter_engine.dll` via `syscall.NewLazyDLL`, running a concurrent UDP DNS sinkhole (`127.0.0.1:53` -> `1.1.1.1:53`), Chrome/Edge Native Messaging host (`com.hybrid.adblocker`), and `netsh` DNS helpers with guaranteed `SIGINT`/`SIGTERM` DHCP restoration and `--dry-run` safety.
