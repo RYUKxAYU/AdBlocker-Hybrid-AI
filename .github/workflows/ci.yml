@@ -68,9 +68,9 @@ jobs:
           go build -o adblocker.exe .
           .\adblocker.exe --dry-run --self-test --rules ..\rules
 
-      - name: Run JS Extension Manifest V3 & DOM Guard tests
+      - name: Run JS Extension Manifest V3, DOM Guard, & Adaptive YouTube tests
         run: |
-          node --test js-extension/tests/guard.test.js
+          node --test js-extension/tests/guard.test.js js-extension/tests/adaptive_yt.test.js
 
       - name: Package Windows 11 Release Bundle
         run: |

@@ -72,11 +72,23 @@ try {
 }
 
 Write-Host "=== [4/6] Staging binaries, rules, extension, scripts, and README.md ==="
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$LearnedRulesSrc = Join-Path $RulesDir "learned_rules.txt"
+if (-not (Test-Path $LearnedRulesSrc)) {
+    $learnedHeader = @"
+! Title: hybrid-adblocker Auto-Learned Rules
+! Automatically updated by go-daemon LEARN_DOMAIN background worker.
+! Protected domains (googlevideo.com, youtube.com, ytimg.com, googleapis.com) are never added.
+"@
+    [System.IO.File]::WriteAllText($LearnedRulesSrc, $learnedHeader + "`n", $utf8NoBom)
+}
+
 Copy-Item $DllSrc (Join-Path $BundleDir "filter_engine.dll") -Force
 Copy-Item (Join-Path $RulesDir "blocklist.txt") (Join-Path $BundleDir "rules\blocklist.txt") -Force
 Copy-Item (Join-Path $RulesDir "whitelist.txt") (Join-Path $BundleDir "rules\whitelist.txt") -Force
+Copy-Item $LearnedRulesSrc (Join-Path $BundleDir "rules\learned_rules.txt") -Force
 
-foreach ($f in @("manifest.json", "guard_core.js", "content_guard.js", "background.js", "popup.html", "popup.js")) {
+foreach ($f in @("manifest.json", "guard_core.js", "content_guard.js", "adaptive_yt.js", "yt_bridge.js", "background.js", "popup.html", "popup.js")) {
     Copy-Item (Join-Path $ExtDir $f) (Join-Path $BundleDir "js-extension\$f") -Force
 }
 
@@ -99,6 +111,7 @@ $filesToHash = @(
     "filter_engine.dll",
     "rules\blocklist.txt",
     "rules\whitelist.txt",
+    "rules\learned_rules.txt",
     "install.ps1",
     "uninstall.ps1",
     "README.md",
@@ -106,6 +119,8 @@ $filesToHash = @(
     "js-extension\manifest.json",
     "js-extension\guard_core.js",
     "js-extension\content_guard.js",
+    "js-extension\adaptive_yt.js",
+    "js-extension\yt_bridge.js",
     "js-extension\background.js",
     "js-extension\popup.html",
     "js-extension\popup.js"

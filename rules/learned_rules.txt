@@ -1,0 +1,3 @@
+! Title: hybrid-adblocker Auto-Learned Rules
+! Automatically updated by go-daemon LEARN_DOMAIN background worker.
+! Protected domains (googlevideo.com, youtube.com, ytimg.com, googleapis.com) are never added.

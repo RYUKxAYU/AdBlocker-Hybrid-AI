@@ -58,13 +58,24 @@ try {
 }
 
 Write-Host "=== [3/4] Copying rules, extension, and generating Native Messaging manifests ==="
+$LearnedRulesSrc = Join-Path $RulesDir "learned_rules.txt"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+if (-not (Test-Path $LearnedRulesSrc)) {
+    $learnedHeader = @"
+! Title: hybrid-adblocker Auto-Learned Rules
+! Automatically updated by go-daemon LEARN_DOMAIN background worker.
+! Protected domains (googlevideo.com, youtube.com, ytimg.com, googleapis.com) are never added.
+"@
+    [System.IO.File]::WriteAllText($LearnedRulesSrc, $learnedHeader + "`n", $utf8NoBom)
+}
+
 $DistRules = Join-Path $DistDir "rules"
 New-Item -ItemType Directory -Path $DistRules -Force | Out-Null
 Copy-Item (Join-Path $RulesDir "*") $DistRules -Force
 
 $DistExt = Join-Path $DistDir "js-extension"
 New-Item -ItemType Directory -Path $DistExt -Force | Out-Null
-foreach ($f in @("manifest.json", "guard_core.js", "content_guard.js", "background.js", "popup.html", "popup.js")) {
+foreach ($f in @("manifest.json", "guard_core.js", "content_guard.js", "adaptive_yt.js", "yt_bridge.js", "background.js", "popup.html", "popup.js")) {
     Copy-Item (Join-Path $ExtDir $f) (Join-Path $DistExt $f) -Force
 }
 

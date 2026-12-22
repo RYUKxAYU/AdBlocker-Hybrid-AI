@@ -5,3 +5,9 @@
 @@||safe.ads.example.com^
 @@||github.com^
 @@||cloudflare.com^
+
+! Protect YouTube player ad containers so YouTube never falls back to audio-only unskippable ads
+#@#.ytp-ad-player-overlay
+#@#.ytp-ad-module
+youtube.com#@#.ytp-ad-player-overlay
+youtube.com#@#.ytp-ad-module
