@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Windows 11 hybrid ad, tracker, popunder, and fake download overlay blocker backed by Rust + Go Native Messaging.",
   "permissions": [
+    "declarativeNetRequest",
     "nativeMessaging",
     "storage",
     "tabs"
@@ -25,6 +26,26 @@
       ],
       "run_at": "document_start",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
+      "js": [
+        "adaptive_yt.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
+      "js": [
+        "yt_bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
     }
   ],
   "action": {

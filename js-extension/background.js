@@ -22,19 +22,63 @@ if (typeof importScripts === "function") {
 })(typeof globalThis !== "undefined" ? globalThis : this, function (DefaultGuard) {
   "use strict";
 
+  const PROTECTED_DOMAINS = [
+    "googlevideo.com",
+    "youtube.com",
+    "ytimg.com",
+    "googleapis.com"
+  ];
+
+  const MAX_DNR_RULES = 5000;
+  const DEFAULT_DNR_RESOURCE_TYPES = [
+    "script",
+    "xmlhttprequest",
+    "sub_frame",
+    "image",
+    "media",
+    "ping",
+    "other"
+  ];
+
+  function isProtectedDomain(host) {
+    if (!host || typeof host !== "string") return false;
+    const normalized = host.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+    if (!normalized) return false;
+    return PROTECTED_DOMAINS.some(
+      (p) => normalized === p || normalized.endsWith("." + p)
+    );
+  }
+
+  function isSafeDnrRule(rule) {
+    if (!rule || typeof rule !== "object") return false;
+    if (!Number.isInteger(rule.id) || rule.id < 1) return false;
+    if (!rule.action || rule.action.type !== "block") return false;
+    if (!rule.condition || typeof rule.condition.urlFilter !== "string") return false;
+    const filter = rule.condition.urlFilter.trim().toLowerCase();
+    if (!filter) return false;
+    for (let i = 0; i < PROTECTED_DOMAINS.length; i++) {
+      if (filter.includes(PROTECTED_DOMAINS[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function createBackgroundController(chromeApi, guardCore) {
     const Guard = guardCore || DefaultGuard;
     let port = null;
     let connected = false;
     let nextId = 1;
     const pending = new Map();
+    const learnedDomains = new Set();
 
     const localStats = {
       nativeConnected: false,
       fallbackChecks: 0,
       fallbackBlocked: 0,
       overlaysNeutralized: 0,
-      popundersBlocked: 0
+      popundersBlocked: 0,
+      dnrRulesCount: 0
     };
 
     function rejectAllPending(reason) {
@@ -51,6 +95,69 @@ if (typeof importScripts === "function") {
       pending.clear();
     }
 
+    async function syncDynamicDnrRules(rawRules, fallbackDomain) {
+      const dnr = chromeApi && chromeApi.declarativeNetRequest;
+      if (!dnr || typeof dnr.updateDynamicRules !== "function") {
+        return 0;
+      }
+
+      let candidateRules = [];
+      if (Array.isArray(rawRules) && rawRules.length > 0) {
+        candidateRules = rawRules.filter(isSafeDnrRule).slice(0, MAX_DNR_RULES);
+      } else {
+        if (fallbackDomain && !isProtectedDomain(fallbackDomain)) {
+          learnedDomains.add(fallbackDomain.toLowerCase());
+        }
+        let ruleId = 1;
+        for (const dom of learnedDomains) {
+          if (ruleId > MAX_DNR_RULES) break;
+          if (isProtectedDomain(dom)) continue;
+          candidateRules.push({
+            id: ruleId++,
+            priority: 1,
+            action: { type: "block" },
+            condition: {
+              urlFilter: "||" + dom + "^",
+              resourceTypes: DEFAULT_DNR_RESOURCE_TYPES.slice()
+            }
+          });
+        }
+      }
+
+      if (candidateRules.length === 0) {
+        return 0;
+      }
+
+      let existingIds = [];
+      if (typeof dnr.getDynamicRules === "function") {
+        try {
+          const existing = await dnr.getDynamicRules();
+          if (Array.isArray(existing)) {
+            existingIds = existing.map((r) => r.id).filter((id) => Number.isInteger(id));
+          }
+        } catch (_) {
+          existingIds = [];
+        }
+      }
+
+      // Ensure removeRuleIds covers both existing rules and any overlapping new IDs
+      const removeSet = new Set(existingIds);
+      for (const rule of candidateRules) {
+        removeSet.add(rule.id);
+      }
+
+      try {
+        await dnr.updateDynamicRules({
+          removeRuleIds: Array.from(removeSet),
+          addRules: candidateRules
+        });
+        localStats.dnrRulesCount = candidateRules.length;
+        return candidateRules.length;
+      } catch (_) {
+        return 0;
+      }
+    }
+
     function connect() {
       if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.connectNative !== "function") {
         connected = false;
@@ -65,7 +172,22 @@ if (typeof importScripts === "function") {
 
         if (port.onMessage && typeof port.onMessage.addListener === "function") {
           port.onMessage.addListener(function (msg) {
-            if (!msg || !msg.id) return;
+            if (!msg) return;
+
+            // Async push notification from Go daemon after LEARN_DOMAIN -> reload_rules -> export_dnr_ruleset
+            if (msg.type === "DNR_UPDATED") {
+              const payload = msg.payload || {};
+              const rules = Array.isArray(msg.rules)
+                ? msg.rules
+                : Array.isArray(payload.rules)
+                ? payload.rules
+                : null;
+              const domain = msg.domain || payload.domain || "";
+              syncDynamicDnrRules(rules, domain);
+              return;
+            }
+
+            if (!msg.id) return;
             const entry = pending.get(msg.id);
             if (!entry) return;
             clearTimeout(entry.timer);
@@ -82,6 +204,24 @@ if (typeof importScripts === "function") {
             rejectAllPending("native messaging host disconnected");
           });
         }
+        return true;
+      } catch (_) {
+        port = null;
+        connected = false;
+        localStats.nativeConnected = false;
+        return false;
+      }
+    }
+
+    function postNativeFireAndForget(message) {
+      if (!connected || !port) {
+        connect();
+      }
+      if (!connected || !port) {
+        return false;
+      }
+      try {
+        port.postMessage(message);
         return true;
       } catch (_) {
         port = null;
@@ -126,6 +266,37 @@ if (typeof importScripts === "function") {
       }
 
       switch (message.type) {
+        case "HYBRID_AD_LEARN_DOMAIN": {
+          const rawDomain =
+            typeof message.domain === "string"
+              ? message.domain
+              : message.payload && typeof message.payload.domain === "string"
+              ? message.payload.domain
+              : "";
+          const domain = rawDomain.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+          if (!domain || isProtectedDomain(domain)) {
+            return {
+              id: "",
+              ok: false,
+              type: "HYBRID_AD_LEARN_DOMAIN",
+              payload: { forwarded: false, rejected: true },
+              error: null
+            };
+          }
+          learnedDomains.add(domain);
+          const forwarded = postNativeFireAndForget({
+            type: "LEARN_DOMAIN",
+            domain
+          });
+          return {
+            id: "",
+            ok: true,
+            type: "HYBRID_AD_LEARN_DOMAIN",
+            payload: { forwarded, domain },
+            error: null
+          };
+        }
+
         case "check_url": {
           const payload = message.payload || {};
           const nativeResp = await sendNativeRequest("check_url", payload);
@@ -176,7 +347,8 @@ if (typeof importScripts === "function") {
               payload: Object.assign({}, nativeResp.payload, {
                 native_connected: true,
                 overlays_neutralized: localStats.overlaysNeutralized,
-                popunders_blocked: localStats.popundersBlocked
+                popunders_blocked: localStats.popundersBlocked,
+                dnr_rules_count: localStats.dnrRulesCount
               }),
               error: null
             };
@@ -194,7 +366,8 @@ if (typeof importScripts === "function") {
               engine_ready: false,
               native_connected: false,
               overlays_neutralized: localStats.overlaysNeutralized,
-              popunders_blocked: localStats.popundersBlocked
+              popunders_blocked: localStats.popundersBlocked,
+              dnr_rules_count: localStats.dnrRulesCount
             },
             error: null
           };
@@ -224,6 +397,7 @@ if (typeof importScripts === "function") {
     return {
       connect,
       handleMessage,
+      syncDynamicDnrRules,
       isConnected: function () {
         return connected;
       }
@@ -231,6 +405,8 @@ if (typeof importScripts === "function") {
   }
 
   return {
-    createBackgroundController
+    createBackgroundController,
+    isProtectedDomain,
+    isSafeDnrRule
   };
 });
