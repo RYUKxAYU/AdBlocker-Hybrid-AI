@@ -1,88 +1,30 @@
+//go:build windows
+
 package bridge
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
 )
 
-// Status codes matching CONTRACT.md.
-const (
-	ErrOK            = 0
-	ErrInvalidHandle = -1
-	ErrInvalidUTF8   = -2
-	ErrIOOrParse     = -3
-	ErrLockPoisoned  = -4
-	ErrPanic         = -99
-)
-
-// CheckResult matches the JSON payload returned by filter_engine.dll::check_url.
-type CheckResult struct {
-	Blocked           bool     `json:"blocked"`
-	Rule              *string  `json:"rule"`
-	Category          string   `json:"category"`
-	CosmeticSelectors []string `json:"cosmetic_selectors"`
-	Error             *string  `json:"error"`
-}
-
-// FilterChecker is the abstraction shared by the DNS sinkhole, Native Messaging host, and tests.
-type FilterChecker interface {
-	Check(url, sourceURL, resourceType string) (CheckResult, error)
-	Reload(rulesPath string) error
-	Close() error
-}
-
 // RustEngine wraps filter_engine.dll via syscall.NewLazyDLL with zero cgo dependency.
 type RustEngine struct {
-	dll          *syscall.LazyDLL
-	procInit     *syscall.LazyProc
-	procCheck    *syscall.LazyProc
-	procReload   *syscall.LazyProc
-	procFreeStr  *syscall.LazyProc
-	procFreeEng  *syscall.LazyProc
+	dll           *syscall.LazyDLL
+	procInit      *syscall.LazyProc
+	procCheck     *syscall.LazyProc
+	procReload    *syscall.LazyProc
+	procExportDNR *syscall.LazyProc
+	procFreeStr   *syscall.LazyProc
+	procFreeEng   *syscall.LazyProc
 
 	mu     sync.RWMutex
 	handle uintptr
 	closed bool
-}
-
-// ResolveDLLPath locates filter_engine.dll checking explicit path, executable directory,
-// current working directory, and the sibling rust-engine release target directory.
-func ResolveDLLPath(explicit string) (string, error) {
-	if explicit != "" {
-		if _, err := os.Stat(explicit); err != nil {
-			return "", fmt.Errorf("filter_engine.dll not found at %q: %w", explicit, err)
-		}
-		return explicit, nil
-	}
-
-	var candidates []string
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "filter_engine.dll"))
-	}
-	candidates = append(candidates,
-		"filter_engine.dll",
-		filepath.Join("..", "filter_engine.dll"),
-		filepath.Join("..", "rust-engine", "target", "release", "filter_engine.dll"),
-		filepath.Join("..", "..", "rust-engine", "target", "release", "filter_engine.dll"),
-	)
-
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
-			abs, absErr := filepath.Abs(c)
-			if absErr == nil {
-				return abs, nil
-			}
-			return c, nil
-		}
-	}
-	return "", errors.New("could not locate filter_engine.dll in executable, working, or rust-engine release directories")
 }
 
 // Init loads filter_engine.dll and initializes a new Rust engine handle.
@@ -98,15 +40,23 @@ func Init(dllPath, rulesPath string) (*RustEngine, error) {
 	}
 
 	eng := &RustEngine{
-		dll:         dll,
-		procInit:    dll.NewProc("init_engine"),
-		procCheck:   dll.NewProc("check_url"),
-		procReload:  dll.NewProc("reload_rules"),
-		procFreeStr: dll.NewProc("free_string"),
-		procFreeEng: dll.NewProc("free_engine"),
+		dll:           dll,
+		procInit:      dll.NewProc("init_engine"),
+		procCheck:     dll.NewProc("check_url"),
+		procReload:    dll.NewProc("reload_rules"),
+		procExportDNR: dll.NewProc("export_dnr_ruleset"),
+		procFreeStr:   dll.NewProc("free_string"),
+		procFreeEng:   dll.NewProc("free_engine"),
 	}
 
-	for _, p := range []*syscall.LazyProc{eng.procInit, eng.procCheck, eng.procReload, eng.procFreeStr, eng.procFreeEng} {
+	for _, p := range []*syscall.LazyProc{
+		eng.procInit,
+		eng.procCheck,
+		eng.procReload,
+		eng.procExportDNR,
+		eng.procFreeStr,
+		eng.procFreeEng,
+	} {
 		if err := p.Find(); err != nil {
 			return nil, fmt.Errorf("missing required C-ABI export %q in %s: %w", p.Name, resolved, err)
 		}
@@ -179,6 +129,29 @@ func (e *RustEngine) Reload(rulesPath string) error {
 	code := int32(r1)
 	if code != ErrOK {
 		return fmt.Errorf("reload_rules failed with code %d (rules_path=%q)", code, rulesPath)
+	}
+	return nil
+}
+
+// ExportDNR compiles active rules to Chrome Manifest V3 declarativeNetRequest JSON at outputPath.
+func (e *RustEngine) ExportDNR(outputPath string) error {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	if e.closed || e.handle == 0 {
+		return errors.New("rust engine handle is closed")
+	}
+	if outputPath == "" {
+		return errors.New("outputPath is required for export_dnr_ruleset")
+	}
+
+	pathBuf, pathPtr := toCString(outputPath)
+	r1, _, _ := e.procExportDNR.Call(e.handle, pathPtr)
+	runtime.KeepAlive(pathBuf)
+
+	code := int32(r1)
+	if code != ErrOK {
+		return fmt.Errorf("export_dnr_ruleset failed with code %d (output_path=%q)", code, outputPath)
 	}
 	return nil
 }

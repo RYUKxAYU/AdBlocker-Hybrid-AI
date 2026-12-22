@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +20,19 @@ import (
 	"github.com/RYUKxAYU/AdBlocker-Hybrid-AI/go-daemon/ipc"
 	"github.com/RYUKxAYU/AdBlocker-Hybrid-AI/go-daemon/netcfg"
 )
+
+func resolveDefaultRulesDir(explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return explicit
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "rules")
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return "rules"
+}
 
 func main() {
 	dryRun := flag.Bool("dry-run", false, "Never execute live netsh DNS modifications")
@@ -54,7 +67,16 @@ func main() {
 		return
 	}
 
-	eng, err := bridge.Init(*dllPath, *rulesPath)
+	effectiveRules := *rulesPath
+	if autoNative && effectiveRules == "" {
+		if candidate := resolveDefaultRulesDir(""); candidate != "" {
+			if _, statErr := os.Stat(candidate); statErr == nil {
+				effectiveRules = candidate
+			}
+		}
+	}
+
+	eng, err := bridge.Init(*dllPath, effectiveRules)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[daemon] failed to initialize filter_engine.dll: %v\n", err)
 		os.Exit(1)
@@ -65,6 +87,7 @@ func main() {
 
 	if autoNative {
 		host := ipc.NewNativeHost(eng, nil, *dryRun, os.Stderr)
+		host.RulesDir = resolveDefaultRulesDir(effectiveRules)
 		if err := host.Serve(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "[ipc] native host exited with error: %v\n", err)
 			os.Exit(1)
@@ -120,7 +143,12 @@ func runSelfTest(dllPath, rulesPath, adapter string) error {
 	if err := eng.Reload(rulesPath); err != nil {
 		return fmt.Errorf("reload_rules failed: %w", err)
 	}
-	fmt.Fprintln(os.Stderr, "[self-test] 1/4 Rust FFI (init, check_url, exception, reload_rules, free_string): OK")
+	dnrTemp := filepath.Join(os.TempDir(), "hybrid_adblocker_selftest_dnr.json")
+	defer func() { _ = os.Remove(dnrTemp) }()
+	if err := eng.ExportDNR(dnrTemp); err != nil {
+		return fmt.Errorf("export_dnr_ruleset failed: %w", err)
+	}
+	fmt.Fprintln(os.Stderr, "[self-test] 1/4 Rust FFI (init, check_url, exception, reload_rules, export_dnr_ruleset, free_string): OK")
 
 	// 2. UDP DNS sinkhole test on an unprivileged ephemeral loopback port
 	srv := dns.NewSinkholeServer("127.0.0.1:0", "1.1.1.1:53", eng, os.Stderr)
@@ -141,13 +169,13 @@ func runSelfTest(dllPath, rulesPath, adapter string) error {
 	if err != nil {
 		return fmt.Errorf("DNS sinkhole query failed: %w", err)
 	}
-	if len(resp.Answer) != 1 {
-		return fmt.Errorf("expected 1 sinkhole A record, got %d", len(resp.Answer))
+	if resp.Rcode != mdns.RcodeNameError {
+		return fmt.Errorf("expected NXDOMAIN (Rcode=%d), got Rcode=%d", mdns.RcodeNameError, resp.Rcode)
 	}
-	if a, ok := resp.Answer[0].(*mdns.A); !ok || !a.A.Equal(net.IPv4zero) {
-		return fmt.Errorf("expected 0.0.0.0 sinkhole IP, got %v", resp.Answer[0])
+	if len(resp.Answer) != 0 {
+		return fmt.Errorf("expected 0 answer records for NXDOMAIN, got %d", len(resp.Answer))
 	}
-	fmt.Fprintf(os.Stderr, "[self-test] 2/4 UDP DNS Sinkhole (%s -> 0.0.0.0): OK\n", addr)
+	fmt.Fprintf(os.Stderr, "[self-test] 2/4 UDP DNS Sinkhole (%s -> NXDOMAIN 60s TTL): OK\n", addr)
 
 	// 3. Native Messaging length-prefixed JSON round-trip over in-memory buffers
 	host := ipc.NewNativeHost(eng, srv.Stats, true, os.Stderr)

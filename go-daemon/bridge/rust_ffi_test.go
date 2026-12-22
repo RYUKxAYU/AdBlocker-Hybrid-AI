@@ -102,8 +102,43 @@ func TestRustFFIRoundTripAndConcurrency(t *testing.T) {
 		t.Fatalf("expected sinkhole.test to be blocked after reload, got %+v", reloaded)
 	}
 
+	// Verify ExportDNR produces valid JSON
+	dnrOut := filepath.Join(tmpDir, "dnr_rules.json")
+	if err := eng.ExportDNR(dnrOut); err != nil {
+		t.Fatalf("ExportDNR failed: %v", err)
+	}
+	if info, err := os.Stat(dnrOut); err != nil || info.Size() == 0 {
+		t.Fatalf("expected non-empty DNR JSON at %s (err=%v)", dnrOut, err)
+	}
+
 	// Restore default rules
 	if err := eng.Reload(""); err != nil {
 		t.Fatalf("Reload default rules failed: %v", err)
+	}
+}
+
+func TestProtectedDomainValidation(t *testing.T) {
+	protected := []string{
+		"googlevideo.com",
+		"rr1---sn-abcd.googlevideo.com",
+		"youtube.com",
+		"www.youtube.com",
+		"ytimg.com",
+		"i.ytimg.com",
+		"googleapis.com",
+		"youtubei.googleapis.com",
+	}
+	for _, host := range protected {
+		if !IsProtectedDomain(host) {
+			t.Fatalf("expected %q to be protected", host)
+		}
+		if _, ok := NormalizeCandidateDomain(host); ok {
+			t.Fatalf("NormalizeCandidateDomain must reject protected host %q", host)
+		}
+	}
+
+	valid, ok := NormalizeCandidateDomain("https://Beacon.AdTracker.TEST/api/stats/ads")
+	if !ok || valid != "beacon.adtracker.test" {
+		t.Fatalf("expected normalized beacon.adtracker.test, got (%q, %v)", valid, ok)
 	}
 }

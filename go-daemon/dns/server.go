@@ -147,33 +147,25 @@ func (s *SinkholeServer) handleDNS(w mdns.ResponseWriter, req *mdns.Msg) {
 
 func (s *SinkholeServer) buildSinkholeResponse(req *mdns.Msg, q mdns.Question) *mdns.Msg {
 	resp := new(mdns.Msg)
-	resp.SetReply(req)
+	resp.SetRcode(req, mdns.RcodeNameError)
 	resp.Authoritative = true
 	resp.RecursionAvailable = true
 
-	switch q.Qtype {
-	case mdns.TypeA:
-		resp.Answer = append(resp.Answer, &mdns.A{
-			Hdr: mdns.RR_Header{
-				Name:   q.Name,
-				Rrtype: mdns.TypeA,
-				Class:  mdns.ClassINET,
-				Ttl:    60,
-			},
-			A: net.IPv4zero,
-		})
-	case mdns.TypeAAAA:
-		resp.Answer = append(resp.Answer, &mdns.AAAA{
-			Hdr: mdns.RR_Header{
-				Name:   q.Name,
-				Rrtype: mdns.TypeAAAA,
-				Class:  mdns.ClassINET,
-				Ttl:    60,
-			},
-			AAAA: net.IPv6unspecified,
-		})
-	default:
-		resp.SetRcode(req, mdns.RcodeNameError)
-	}
+	// RFC 2308 negative caching SOA with 60s TTL so browsers fail fast without TLS/TCP stalls.
+	resp.Ns = append(resp.Ns, &mdns.SOA{
+		Hdr: mdns.RR_Header{
+			Name:   q.Name,
+			Rrtype: mdns.TypeSOA,
+			Class:  mdns.ClassINET,
+			Ttl:    60,
+		},
+		Ns:      "sinkhole.hybrid.local.",
+		Mbox:    "hostmaster.hybrid.local.",
+		Serial:  1,
+		Refresh: 60,
+		Retry:   60,
+		Expire:  60,
+		Minttl:  60,
+	})
 	return resp
 }
