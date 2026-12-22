@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/RYUKxAYU/AdBlocker-Hybrid-AI)](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Quick Download:** Prebuilt Windows 11 (x64) binaries (`hybrid-adblocker-v1.0.0-win64.zip`) and SHA-256 `checksums.txt` are available on the [GitHub Releases](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases) page — no Rust, Go, or Node.js installation required to run.
+> **Quick Download:** Prebuilt Windows 11 (x64) binaries (`hybrid-adblocker-v1.1.0-win64.zip`) and SHA-256 `checksums.txt` are available on the [GitHub Releases](https://github.com/RYUKxAYU/AdBlocker-Hybrid-AI/releases) page — no Rust, Go, or Node.js installation required to run.
 
 A three-layer Windows 11 ad, tracker, YouTube, popunder, and fake download-overlay blocker combining:
 
@@ -40,7 +40,7 @@ Compiles Rust + Go into `dist/`, initializes `rules/learned_rules.txt` if missin
 .\build.ps1
 ```
 
-### Production Release Package (`dist/hybrid-adblocker-v1.0.0-win64.zip`)
+### Production Release Package (`dist/hybrid-adblocker-v1.1.0-win64.zip`)
 Compiles `filter_engine.dll` (`--release`), builds stripped `adblocker.exe` (`-ldflags="-s -w"`), stages `rules/` (`blocklist.txt`, `whitelist.txt`, `learned_rules.txt`), `js-extension/`, `install.ps1`, `uninstall.ps1`, `README.md`, verifies `--dry-run --self-test`, generates SHA-256 `checksums.txt`, and creates the distributable `.zip`:
 
 ```powershell
@@ -51,7 +51,7 @@ Compiles `filter_engine.dll` (`--release`), builds stripped `adblocker.exe` (`-l
 
 ## Step-by-Step Installation (Chrome & Edge)
 
-1. **Extract the release bundle** (`hybrid-adblocker-v1.0.0-win64.zip`) to a permanent folder (e.g., `C:\Tools\hybrid-adblocker\`).
+1. **Extract the release bundle** (`hybrid-adblocker-v1.1.0-win64.zip`) to a permanent folder (e.g., `C:\Tools\hybrid-adblocker\`).
 2. **Load the unpacked extension**:
    - **Google Chrome:** Navigate to `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `js-extension` folder.
    - **Microsoft Edge:** Navigate to `edge://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `js-extension` folder.

@@ -23,7 +23,7 @@ const MaxMessageSize = 1 << 20
 // maxInlineDNRPayload caps inline DNR JSON attached to DNR_UPDATED frames safely below 1 MiB.
 const maxInlineDNRPayload = 768 * 1024
 
-const HostVersion = "0.2.0"
+const HostVersion = "1.1.0"
 
 // LearnQueueCapacity is the buffered channel size for async LEARN_DOMAIN ingestion.
 const LearnQueueCapacity = 256

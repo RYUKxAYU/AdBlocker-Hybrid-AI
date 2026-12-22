@@ -83,5 +83,5 @@ jobs:
         with:
           name: hybrid-adblocker-win64
           path: |
-            dist/hybrid-adblocker-v1.0.0-win64.zip
+            dist/hybrid-adblocker-v1.1.0-win64.zip
             dist/checksums.txt
