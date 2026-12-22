@@ -61,4 +61,10 @@ pub const DEFAULT_RULES: &str = r#"
 ###popup-download-mask
 ##.sponsored-download-overlay
 example.com##.fake-download-btn
+
+! --- YouTube Player Overlay Cosmetic Exceptions (prevent audio-only unskippable ads) ---
+#@#.ytp-ad-player-overlay
+#@#.ytp-ad-module
+youtube.com#@#.ytp-ad-player-overlay
+youtube.com#@#.ytp-ad-module
 "#;

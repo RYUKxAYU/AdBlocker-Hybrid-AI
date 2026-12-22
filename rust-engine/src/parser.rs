@@ -35,6 +35,13 @@ pub enum ParsedRule {
         domains: Vec<String>,
         selector: String,
     },
+    CosmeticExceptionGeneric {
+        selector: String,
+    },
+    CosmeticExceptionDomain {
+        domains: Vec<String>,
+        selector: String,
+    },
 }
 
 const IGNORED_HOSTS: &[&str] = &[
@@ -56,14 +63,40 @@ pub fn parse_rules(content: &str) -> Vec<ParsedRule> {
         let line = raw_line.trim();
         if line.is_empty()
             || line.starts_with('!')
-            || line.starts_with('#')
             || line.starts_with("[Adblock")
         {
             continue;
         }
 
-        // Cosmetic exception rules (#@#) are skipped cleanly so they are never treated as network rules.
-        if line.contains("#@#") {
+        // Cosmetic exception rules: `#@#selector` or `domain1,domain2#@#selector`
+        if let Some(idx) = line.find("#@#") {
+            let domain_part = line[..idx].trim();
+            let selector = line[idx + 3..].trim();
+            if selector.is_empty() {
+                continue;
+            }
+            if domain_part.is_empty() {
+                rules.push(ParsedRule::CosmeticExceptionGeneric {
+                    selector: selector.to_string(),
+                });
+            } else {
+                let domains: Vec<String> = domain_part
+                    .split(',')
+                    .map(|d| normalize_domain(d.trim()))
+                    .filter(|d| !d.is_empty() && !d.starts_with('~'))
+                    .collect();
+                if !domains.is_empty() {
+                    rules.push(ParsedRule::CosmeticExceptionDomain {
+                        domains,
+                        selector: selector.to_string(),
+                    });
+                }
+            }
+            continue;
+        }
+
+        // Ignore hosts-style `# comment` lines, while preserving `##selector` cosmetic rules.
+        if line.starts_with('#') && !line.starts_with("##") {
             continue;
         }
 

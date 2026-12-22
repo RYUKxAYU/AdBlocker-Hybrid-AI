@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -8,6 +8,83 @@ use url::Url;
 
 use crate::default_rules::DEFAULT_RULES;
 use crate::parser::{normalize_domain, parse_rules, ParsedRule};
+
+/// Domains (and all of their subdomains) that MUST NEVER be wildcard-blocked or auto-learned.
+pub const PROTECTED_DOMAINS: &[&str] = &[
+    "googlevideo.com",
+    "youtube.com",
+    "ytimg.com",
+    "googleapis.com",
+];
+
+/// YouTube player overlay selectors that must never be hidden via cosmetic CSS,
+/// otherwise YouTube falls back to unskippable audio-only ad streams.
+pub const EXCLUDED_YT_COSMETIC_SELECTORS: &[&str] = &[
+    ".ytp-ad-player-overlay",
+    ".ytp-ad-module",
+];
+
+/// Safe ceiling well within Chromium Manifest V3 dynamic rule limits.
+pub const MAX_DNR_DYNAMIC_RULES: usize = 5000;
+
+const DEFAULT_DNR_RESOURCE_TYPES: &[&str] = &[
+    "script",
+    "xmlhttprequest",
+    "sub_frame",
+    "image",
+    "media",
+    "ping",
+    "other",
+];
+
+/// Returns `true` if `domain` is a protected domain or any subdomain thereof.
+pub fn is_protected_domain(domain: &str) -> bool {
+    let normalized = normalize_domain(domain);
+    if normalized.is_empty() {
+        return false;
+    }
+    PROTECTED_DOMAINS
+        .iter()
+        .any(|protected| domain_matches_suffix(&normalized, protected))
+}
+
+/// Returns `true` if a cosmetic selector targets protected YouTube ad player containers.
+pub fn is_excluded_cosmetic_selector(selector: &str) -> bool {
+    let lower = selector.trim().to_ascii_lowercase();
+    EXCLUDED_YT_COSMETIC_SELECTORS
+        .iter()
+        .any(|forbidden| lower.contains(forbidden))
+}
+
+/// Manifest V3 `declarativeNetRequest` rule JSON schema.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnrRule {
+    pub id: u32,
+    pub priority: u32,
+    pub action: DnrAction,
+    pub condition: DnrCondition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnrAction {
+    #[serde(rename = "type")]
+    pub action_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DnrCondition {
+    #[serde(rename = "urlFilter")]
+    pub url_filter: String,
+    #[serde(rename = "resourceTypes")]
+    pub resource_types: Vec<String>,
+    #[serde(rename = "domainType", skip_serializing_if = "Option::is_none")]
+    pub domain_type: Option<String>,
+    #[serde(
+        rename = "excludedRequestDomains",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub excluded_request_domains: Option<Vec<String>>,
+}
 
 /// Structured evaluation result matching `CONTRACT.md` JSON schema.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +167,7 @@ impl DomainTrie {
 
 #[derive(Debug, Clone)]
 struct PatternMeta {
+    pattern: String,
     raw_rule: String,
     category: String,
     third_party_only: bool,
@@ -105,11 +183,13 @@ struct DomainPathRule {
 }
 
 /// Core matching engine combining a reversed domain suffix trie, Aho-Corasick pattern matcher,
-/// exception rules (`@@`), and cosmetic CSS selector lookup.
+/// exception rules (`@@`), protected domain guard, DNR rule compiler, and cosmetic CSS lookup.
 #[derive(Debug)]
 pub struct FilterEngine {
     block_domains: DomainTrie,
     allow_domains: DomainTrie,
+    block_domain_list: BTreeMap<String, bool>,
+    allow_domain_list: BTreeSet<String>,
     block_domain_paths: Vec<DomainPathRule>,
     block_ac: Option<AhoCorasick>,
     block_patterns: Vec<PatternMeta>,
@@ -117,6 +197,7 @@ pub struct FilterEngine {
     allow_patterns: Vec<String>,
     generic_cosmetics: Vec<String>,
     domain_cosmetics: HashMap<String, Vec<String>>,
+    domain_cosmetic_exceptions: HashMap<String, BTreeSet<String>>,
     rule_count: usize,
 }
 
@@ -173,10 +254,12 @@ impl FilterEngine {
     /// Parses and compiles line-delimited EasyList and hosts rules.
     pub fn from_rules_str(content: &str) -> Self {
         let parsed = parse_rules(content);
-        let rule_count = parsed.len();
+        let mut rule_count = 0usize;
 
         let mut block_domains = DomainTrie::default();
         let mut allow_domains = DomainTrie::default();
+        let mut block_domain_list: BTreeMap<String, bool> = BTreeMap::new();
+        let mut allow_domain_list: BTreeSet<String> = BTreeSet::new();
         let mut block_domain_paths = Vec::new();
 
         let mut block_raw_patterns = Vec::new();
@@ -186,7 +269,9 @@ impl FilterEngine {
         let mut allow_patterns = Vec::new();
 
         let mut generic_cosmetics_set = BTreeSet::new();
+        let mut generic_cosmetic_exceptions = BTreeSet::new();
         let mut domain_cosmetics: HashMap<String, Vec<String>> = HashMap::new();
+        let mut domain_cosmetic_exceptions: HashMap<String, BTreeSet<String>> = HashMap::new();
 
         for rule in parsed {
             match rule {
@@ -196,24 +281,43 @@ impl FilterEngine {
                     category,
                     third_party_only,
                 } => {
+                    let normalized = normalize_domain(&domain);
+                    if normalized.is_empty() || is_protected_domain(&normalized) {
+                        continue;
+                    }
+                    rule_count += 1;
                     block_domains.insert(
-                        &domain,
+                        &normalized,
                         DomainEntry {
                             raw_rule,
                             category,
                             third_party_only,
                         },
                     );
+                    block_domain_list
+                        .entry(normalized)
+                        .and_modify(|existing_3p| {
+                            if !third_party_only {
+                                *existing_3p = false;
+                            }
+                        })
+                        .or_insert(third_party_only);
                 }
                 ParsedRule::DomainException { domain, raw_rule } => {
+                    let normalized = normalize_domain(&domain);
+                    if normalized.is_empty() {
+                        continue;
+                    }
+                    rule_count += 1;
                     allow_domains.insert(
-                        &domain,
+                        &normalized,
                         DomainEntry {
                             raw_rule,
                             category: "exception".to_string(),
                             third_party_only: false,
                         },
                     );
+                    allow_domain_list.insert(normalized);
                 }
                 ParsedRule::DomainPathBlock {
                     domain,
@@ -222,8 +326,13 @@ impl FilterEngine {
                     category,
                     third_party_only,
                 } => {
+                    let normalized = normalize_domain(&domain);
+                    if normalized.is_empty() || is_protected_domain(&normalized) {
+                        continue;
+                    }
+                    rule_count += 1;
                     block_domain_paths.push(DomainPathRule {
-                        domain,
+                        domain: normalized,
                         path_pattern,
                         raw_rule,
                         category,
@@ -236,9 +345,11 @@ impl FilterEngine {
                     category,
                     third_party_only,
                 } => {
-                    if !pattern.is_empty() {
-                        block_raw_patterns.push(pattern);
+                    if !pattern.is_empty() && !pattern_targets_protected_domain(&pattern) {
+                        rule_count += 1;
+                        block_raw_patterns.push(pattern.clone());
                         block_patterns.push(PatternMeta {
+                            pattern,
                             raw_rule,
                             category,
                             third_party_only,
@@ -247,23 +358,52 @@ impl FilterEngine {
                 }
                 ParsedRule::PatternException { pattern, raw_rule } => {
                     if !pattern.is_empty() {
+                        rule_count += 1;
                         allow_raw_patterns.push(pattern);
                         allow_patterns.push(raw_rule);
                     }
                 }
                 ParsedRule::CosmeticGeneric { selector } => {
-                    generic_cosmetics_set.insert(selector);
+                    if !is_excluded_cosmetic_selector(&selector) {
+                        rule_count += 1;
+                        generic_cosmetics_set.insert(selector);
+                    }
                 }
                 ParsedRule::CosmeticDomain { domains, selector } => {
+                    if !is_excluded_cosmetic_selector(&selector) {
+                        rule_count += 1;
+                        for domain in domains {
+                            domain_cosmetics
+                                .entry(domain)
+                                .or_default()
+                                .push(selector.clone());
+                        }
+                    }
+                }
+                ParsedRule::CosmeticExceptionGeneric { selector } => {
+                    rule_count += 1;
+                    generic_cosmetic_exceptions.insert(selector);
+                }
+                ParsedRule::CosmeticExceptionDomain { domains, selector } => {
+                    rule_count += 1;
                     for domain in domains {
-                        domain_cosmetics
+                        domain_cosmetic_exceptions
                             .entry(domain)
                             .or_default()
-                            .push(selector.clone());
+                            .insert(selector.clone());
                     }
                 }
             }
         }
+
+        // Remove globally excepted cosmetic selectors from generic & domain cosmetic maps.
+        for exc in &generic_cosmetic_exceptions {
+            generic_cosmetics_set.remove(exc);
+            for list in domain_cosmetics.values_mut() {
+                list.retain(|sel| sel != exc);
+            }
+        }
+        domain_cosmetics.retain(|_, list| !list.is_empty());
 
         let block_ac = if block_raw_patterns.is_empty() {
             None
@@ -286,6 +426,8 @@ impl FilterEngine {
         Self {
             block_domains,
             allow_domains,
+            block_domain_list,
+            allow_domain_list,
             block_domain_paths,
             block_ac,
             block_patterns,
@@ -293,6 +435,7 @@ impl FilterEngine {
             allow_patterns,
             generic_cosmetics: generic_cosmetics_set.into_iter().collect(),
             domain_cosmetics,
+            domain_cosmetic_exceptions,
             rule_count,
         }
     }
@@ -302,7 +445,163 @@ impl FilterEngine {
         self.rule_count
     }
 
-    /// Evaluates a full URL or bare domain against exception, domain-trie, pattern, and cosmetic rules.
+    /// Returns active cosmetic selectors for an optional page host, excluding protected YouTube
+    /// player overlay selectors and honoring `#@#` cosmetic exceptions.
+    pub fn cosmetic_selectors_for_domain(&self, page_host: Option<&str>) -> Vec<String> {
+        self.collect_cosmetic_selectors(page_host)
+    }
+
+    /// Compiles active domain, domain+path, and URL pattern block rules into Chrome Manifest V3
+    /// `declarativeNetRequest` rules, enforcing protected-domain exclusions and MV3 rule limits.
+    pub fn compile_dnr_rules(&self) -> Vec<DnrRule> {
+        let mut rules = Vec::new();
+        let mut seen_filters: BTreeSet<String> = BTreeSet::new();
+        let mut next_id: u32 = 1;
+
+        let resource_types: Vec<String> = DEFAULT_DNR_RESOURCE_TYPES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        let protected_excluded: Vec<String> = PROTECTED_DOMAINS
+            .iter()
+            .map(|d| (*d).to_string())
+            .collect();
+
+        // 1. Domain block rules (`||domain^`)
+        for (domain, &third_party_only) in &self.block_domain_list {
+            if rules.len() >= MAX_DNR_DYNAMIC_RULES {
+                break;
+            }
+            if is_protected_domain(domain) || self.allow_domain_list.contains(domain) {
+                continue;
+            }
+            // Skip if a parent domain is explicitly whitelisted
+            if self
+                .allow_domain_list
+                .iter()
+                .any(|allowed| domain_matches_suffix(domain, allowed))
+            {
+                continue;
+            }
+
+            let url_filter = format!("||{domain}^");
+            if !url_filter.is_ascii() || !seen_filters.insert(url_filter.clone()) {
+                continue;
+            }
+
+            // Preserve subdomain exceptions via `excludedRequestDomains`
+            let mut excluded: Vec<String> = self
+                .allow_domain_list
+                .iter()
+                .filter(|allowed| domain_matches_suffix(allowed, domain))
+                .cloned()
+                .collect();
+            excluded.sort();
+            excluded.dedup();
+
+            rules.push(DnrRule {
+                id: next_id,
+                priority: 1,
+                action: DnrAction {
+                    action_type: "block".to_string(),
+                },
+                condition: DnrCondition {
+                    url_filter,
+                    resource_types: resource_types.clone(),
+                    domain_type: if third_party_only {
+                        Some("thirdParty".to_string())
+                    } else {
+                        None
+                    },
+                    excluded_request_domains: if excluded.is_empty() {
+                        None
+                    } else {
+                        Some(excluded)
+                    },
+                },
+            });
+            next_id += 1;
+        }
+
+        // 2. Domain + path block rules (`||domain/path`)
+        for rule in &self.block_domain_paths {
+            if rules.len() >= MAX_DNR_DYNAMIC_RULES {
+                break;
+            }
+            if is_protected_domain(&rule.domain) {
+                continue;
+            }
+            let url_filter = format!("||{}{}", rule.domain, rule.path_pattern);
+            if !url_filter.is_ascii() || !seen_filters.insert(url_filter.clone()) {
+                continue;
+            }
+            rules.push(DnrRule {
+                id: next_id,
+                priority: 1,
+                action: DnrAction {
+                    action_type: "block".to_string(),
+                },
+                condition: DnrCondition {
+                    url_filter,
+                    resource_types: resource_types.clone(),
+                    domain_type: if rule.third_party_only {
+                        Some("thirdParty".to_string())
+                    } else {
+                        None
+                    },
+                    excluded_request_domains: None,
+                },
+            });
+            next_id += 1;
+        }
+
+        // 3. URL path/substring block patterns (always exclude protected domains)
+        for meta in &self.block_patterns {
+            if rules.len() >= MAX_DNR_DYNAMIC_RULES {
+                break;
+            }
+            let url_filter = meta.pattern.trim().to_string();
+            if url_filter.len() < 3
+                || !url_filter.is_ascii()
+                || pattern_targets_protected_domain(&url_filter)
+                || !seen_filters.insert(url_filter.clone())
+            {
+                continue;
+            }
+            rules.push(DnrRule {
+                id: next_id,
+                priority: 1,
+                action: DnrAction {
+                    action_type: "block".to_string(),
+                },
+                condition: DnrCondition {
+                    url_filter,
+                    resource_types: resource_types.clone(),
+                    domain_type: if meta.third_party_only {
+                        Some("thirdParty".to_string())
+                    } else {
+                        None
+                    },
+                    excluded_request_domains: Some(protected_excluded.clone()),
+                },
+            });
+            next_id += 1;
+        }
+
+        rules
+    }
+
+    /// Exports compiled Manifest V3 DNR rules as pretty-printed JSON to `output_path`.
+    pub fn export_dnr_ruleset(&self, output_path: &Path) -> Result<usize, String> {
+        let rules = self.compile_dnr_rules();
+        let count = rules.len();
+        write_dnr_rules_file(&rules, output_path)?;
+        Ok(count)
+    }
+
+    /// Evaluates a full URL or bare domain against protected domains, exception rules,
+    /// domain-trie, pattern, and cosmetic rules.
     pub fn check_domain_or_url(
         &self,
         raw_url: &str,
@@ -327,6 +626,19 @@ impl FilterEngine {
         } else {
             self.collect_cosmetic_selectors(source_host.or(host_opt.as_deref()))
         };
+
+        // 0. Protected domains invariant: never block core YouTube/Google media & API hosts.
+        if let Some(host) = host_opt.as_deref() {
+            if is_protected_domain(host) {
+                return CheckResult {
+                    blocked: false,
+                    rule: None,
+                    category: "protected".to_string(),
+                    cosmetic_selectors,
+                    error: None,
+                };
+            }
+        }
 
         // 1. Exception / allowlist rules always take precedence.
         if let Some(host) = host_opt.as_deref() {
@@ -415,7 +727,12 @@ impl FilterEngine {
     }
 
     fn collect_cosmetic_selectors(&self, page_host: Option<&str>) -> Vec<String> {
-        let mut selectors: BTreeSet<String> = self.generic_cosmetics.iter().cloned().collect();
+        let mut selectors: BTreeSet<String> = self
+            .generic_cosmetics
+            .iter()
+            .filter(|s| !is_excluded_cosmetic_selector(s))
+            .cloned()
+            .collect();
 
         if let Some(host) = page_host {
             let normalized = normalize_domain(host);
@@ -424,7 +741,17 @@ impl FilterEngine {
                 let suffix = labels[start..].join(".");
                 if let Some(domain_rules) = self.domain_cosmetics.get(&suffix) {
                     for sel in domain_rules {
-                        selectors.insert(sel.clone());
+                        if !is_excluded_cosmetic_selector(sel) {
+                            selectors.insert(sel.clone());
+                        }
+                    }
+                }
+            }
+            for start in 0..labels.len() {
+                let suffix = labels[start..].join(".");
+                if let Some(excluded) = self.domain_cosmetic_exceptions.get(&suffix) {
+                    for sel in excluded {
+                        selectors.remove(sel);
                     }
                 }
             }
@@ -432,6 +759,41 @@ impl FilterEngine {
 
         selectors.into_iter().collect()
     }
+}
+
+/// Serializes and writes compiled DNR rules to disk cleanly (creating parent dirs if needed).
+pub fn write_dnr_rules_file(rules: &[DnrRule], output_path: &Path) -> Result<(), String> {
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "failed to create output directory {}: {e}",
+                    parent.display()
+                )
+            })?;
+        }
+    }
+
+    let json = serde_json::to_string_pretty(rules)
+        .map_err(|e| format!("failed to serialize DNR rules: {e}"))?;
+
+    let tmp_path = output_path.with_extension("json.tmp");
+    if fs::write(&tmp_path, &json).is_ok() {
+        if fs::rename(&tmp_path, output_path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    fs::write(output_path, &json)
+        .map_err(|e| format!("failed to write DNR rules to {}: {e}", output_path.display()))
+}
+
+fn pattern_targets_protected_domain(pattern: &str) -> bool {
+    let lower = pattern.to_ascii_lowercase();
+    PROTECTED_DOMAINS
+        .iter()
+        .any(|protected| lower.contains(protected))
 }
 
 fn normalize_url_and_host(raw: &str) -> (String, Option<String>) {

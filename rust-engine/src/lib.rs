@@ -132,6 +132,45 @@ pub extern "C" fn reload_rules(handle: *mut EngineHandle, rules_path: *const c_c
     .unwrap_or(ERR_PANIC)
 }
 
+/// Compiles active domain/URL block rules into Chrome Manifest V3 `declarativeNetRequest` JSON
+/// and writes them to `output_json_path`.
+///
+/// Compiles under a shared read lock and performs disk I/O off-lock so concurrent queries
+/// experience zero contention. Returns `0` (`ERR_OK`) on success or a negative error code.
+#[no_mangle]
+pub extern "C" fn export_dnr_ruleset(
+    handle: *const EngineHandle,
+    output_json_path: *const c_char,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return ERR_INVALID_HANDLE;
+        }
+
+        let out_path = match c_str_to_optional_str(output_json_path) {
+            Ok(Some(p)) => p,
+            Ok(None) => return ERR_IO_OR_PARSE,
+            Err(_) => return ERR_INVALID_UTF8,
+        };
+
+        // SAFETY: `handle` is non-null and guaranteed valid for the duration of this call.
+        let handle_ref = unsafe { &*handle };
+        let rules = {
+            let guard = match handle_ref.inner.read() {
+                Ok(g) => g,
+                Err(_) => return ERR_LOCK_POISONED,
+            };
+            guard.compile_dnr_rules()
+        };
+
+        match engine::write_dnr_rules_file(&rules, Path::new(out_path)) {
+            Ok(()) => ERR_OK,
+            Err(_) => ERR_IO_OR_PARSE,
+        }
+    }))
+    .unwrap_or(ERR_PANIC)
+}
+
 /// Reclaims and frees a C string allocated by `filter_engine.dll` via `CString::into_raw`.
 ///
 /// Passing `NULL` is a safe no-op.
@@ -418,5 +457,249 @@ mod tests {
         assert!(ok_res.error.is_none());
 
         free_engine(handle);
+    }
+
+    #[test]
+    fn test_protected_domains_never_blocked() {
+        let rules_dir = unique_temp_path("protected_domains_dir");
+        fs::create_dir_all(&rules_dir).unwrap();
+        let learned_path = rules_dir.join("learned_rules.txt");
+        fs::write(
+            &learned_path,
+            concat!(
+                "||googlevideo.com^\n",
+                "||rr1---sn-abc.googlevideo.com^\n",
+                "||youtube.com^\n",
+                "||www.youtube.com^\n",
+                "||ytimg.com^\n",
+                "||i.ytimg.com^\n",
+                "||googleapis.com^\n",
+                "||youtubei.googleapis.com^\n",
+                "0.0.0.0 googlevideo.com\n",
+                "0.0.0.0 youtube.com\n",
+                "||evil-tracker.test^\n"
+            ),
+        )
+        .unwrap();
+
+        let dir_c = CString::new(rules_dir.to_str().unwrap()).unwrap();
+        let handle = init_engine(dir_c.as_ptr());
+        assert!(!handle.is_null());
+
+        let protected_urls = [
+            "https://googlevideo.com",
+            "https://rr1---sn-abc.googlevideo.com/videoplayback",
+            "https://youtube.com",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://ytimg.com",
+            "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+            "https://googleapis.com",
+            "https://youtubei.googleapis.com/youtubei/v1/player",
+        ];
+
+        for u in &protected_urls {
+            let url_c = CString::new(*u).unwrap();
+            let res = read_and_free_json(check_url(handle, url_c.as_ptr(), ptr::null(), ptr::null()));
+            assert!(
+                !res.blocked,
+                "protected URL {u} must NEVER be blocked even if present in learned_rules.txt, got: {res:?}"
+            );
+            assert!(res.error.is_none());
+        }
+
+        // Non-protected learned tracker must still be blocked
+        let evil_c = CString::new("https://evil-tracker.test/pixel.js").unwrap();
+        let evil_res = read_and_free_json(check_url(handle, evil_c.as_ptr(), ptr::null(), ptr::null()));
+        assert!(evil_res.blocked, "non-protected learned rule should be blocked");
+
+        // Confirm protected domains are also absent from compiled DNR rules
+        let dnr_out = rules_dir.join("dnr.json");
+        let dnr_out_c = CString::new(dnr_out.to_str().unwrap()).unwrap();
+        assert_eq!(export_dnr_ruleset(handle, dnr_out_c.as_ptr()), ERR_OK);
+        let dnr_raw = fs::read_to_string(&dnr_out).unwrap();
+        let dnr_rules: Vec<engine::DnrRule> = serde_json::from_str(&dnr_raw).unwrap();
+        for rule in &dnr_rules {
+            let f = rule.condition.url_filter.to_ascii_lowercase();
+            assert!(!f.contains("googlevideo.com"), "DNR must never block googlevideo.com: {f}");
+            assert!(!f.contains("youtube.com"), "DNR must never block youtube.com: {f}");
+            assert!(!f.contains("ytimg.com"), "DNR must never block ytimg.com: {f}");
+            assert!(!f.contains("googleapis.com"), "DNR must never block googleapis.com: {f}");
+        }
+
+        free_engine(handle);
+        let _ = fs::remove_dir_all(&rules_dir);
+    }
+
+    #[test]
+    fn test_reload_rules_hot_swap() {
+        let rules_dir = unique_temp_path("hot_swap_dir");
+        fs::create_dir_all(&rules_dir).unwrap();
+        let base_path = rules_dir.join("blocklist.txt");
+        let learned_path = rules_dir.join("learned_rules.txt");
+        fs::write(&base_path, "||initial-ad.test^\n").unwrap();
+        fs::write(&learned_path, "! learned rules\n").unwrap();
+
+        let dir_c = CString::new(rules_dir.to_str().unwrap()).unwrap();
+        let handle = init_engine(dir_c.as_ptr());
+        assert!(!handle.is_null());
+
+        let new_domain_c = CString::new("https://freshly-learned-ad.test/beacon").unwrap();
+        let before = read_and_free_json(check_url(
+            handle,
+            new_domain_c.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+        ));
+        assert!(!before.blocked, "new domain must initially be allowed");
+
+        // Spawn concurrent reader threads querying continuously during reload
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle_addr = handle as usize;
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            let stop_flag = Arc::clone(&stop);
+            readers.push(thread::spawn(move || {
+                let h = handle_addr as *const EngineHandle;
+                let init_u = CString::new("https://initial-ad.test/ad.js").unwrap();
+                let learned_u = CString::new("https://freshly-learned-ad.test/beacon").unwrap();
+                let mut count = 0usize;
+                while !stop_flag.load(Ordering::Relaxed) || count < 40 {
+                    let r1 = read_and_free_json(check_url(h, init_u.as_ptr(), ptr::null(), ptr::null()));
+                    let r2 = read_and_free_json(check_url(h, learned_u.as_ptr(), ptr::null(), ptr::null()));
+                    assert!(r1.blocked);
+                    assert!(r1.error.is_none());
+                    assert!(r2.error.is_none());
+                    count += 1;
+                }
+            }));
+        }
+
+        // Append newly discovered domain to learned_rules.txt and hot-reload
+        fs::write(&learned_path, "! learned rules\n||freshly-learned-ad.test^\n").unwrap();
+        assert_eq!(reload_rules(handle, dir_c.as_ptr()), ERR_OK);
+
+        // Immediately verify newly learned domain is now blocked
+        let after = read_and_free_json(check_url(
+            handle,
+            new_domain_c.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+        ));
+        assert!(after.blocked, "newly learned domain must be blocked immediately after reload_rules");
+        assert_eq!(after.rule.as_deref(), Some("||freshly-learned-ad.test^"));
+
+        stop.store(true, Ordering::Relaxed);
+        for t in readers {
+            t.join().expect("concurrent reader thread must not panic or deadlock");
+        }
+
+        free_engine(handle);
+        let _ = fs::remove_dir_all(&rules_dir);
+    }
+
+    #[test]
+    fn test_export_dnr_ruleset_valid_json() {
+        let rules_dir = unique_temp_path("dnr_export_dir");
+        fs::create_dir_all(&rules_dir).unwrap();
+        fs::write(
+            rules_dir.join("blocklist.txt"),
+            concat!(
+                "||doubleclick.net^\n",
+                "||googlesyndication.com^\n",
+                "||popads.net^$third-party\n",
+                "/pagead/js/adsbygoogle.js\n",
+                "##.ad-banner\n",
+                "##.ytp-ad-player-overlay\n",
+                "##.ytp-ad-module\n",
+                "youtube.com##.ytp-ad-player-overlay\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            rules_dir.join("learned_rules.txt"),
+            "||telemetry.learned-ad.test^\n||googlevideo.com^\n",
+        )
+        .unwrap();
+        fs::write(
+            rules_dir.join("whitelist.txt"),
+            "@@||allowed.doubleclick.net^\n#@#.ytp-ad-player-overlay\n",
+        )
+        .unwrap();
+
+        let dir_c = CString::new(rules_dir.to_str().unwrap()).unwrap();
+        let handle = init_engine(dir_c.as_ptr());
+        assert!(!handle.is_null());
+
+        // Null-safety checks on export_dnr_ruleset
+        let out_path = rules_dir.join("dnr_ruleset.json");
+        let out_c = CString::new(out_path.to_str().unwrap()).unwrap();
+        assert_eq!(export_dnr_ruleset(ptr::null(), out_c.as_ptr()), ERR_INVALID_HANDLE);
+        assert_eq!(export_dnr_ruleset(handle, ptr::null()), ERR_IO_OR_PARSE);
+
+        // Export valid MV3 DNR JSON
+        assert_eq!(export_dnr_ruleset(handle, out_c.as_ptr()), ERR_OK);
+        let raw_json = fs::read_to_string(&out_path).expect("exported DNR JSON should exist");
+        let rules: Vec<engine::DnrRule> =
+            serde_json::from_str(&raw_json).expect("exported DNR output must be valid JSON");
+
+        assert!(!rules.is_empty(), "exported DNR rules must not be empty");
+        assert!(
+            rules.len() <= engine::MAX_DNR_DYNAMIC_RULES,
+            "exported DNR rules must stay within MV3 dynamic rule limits"
+        );
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut has_learned = false;
+        let mut has_doubleclick = false;
+        for rule in &rules {
+            assert!(rule.id >= 1, "MV3 DNR rule id must be >= 1");
+            assert!(seen_ids.insert(rule.id), "MV3 DNR rule ids must be unique");
+            assert_eq!(rule.action.action_type, "block");
+            assert!(
+                !rule.condition.url_filter.trim().is_empty(),
+                "MV3 DNR urlFilter must not be empty"
+            );
+            assert!(
+                !rule.condition.resource_types.is_empty(),
+                "MV3 DNR resourceTypes must not be empty"
+            );
+            if rule.condition.url_filter == "||telemetry.learned-ad.test^" {
+                has_learned = true;
+            }
+            if rule.condition.url_filter == "||doubleclick.net^" {
+                has_doubleclick = true;
+                assert_eq!(
+                    rule.condition.excluded_request_domains.as_deref(),
+                    Some(&["allowed.doubleclick.net".to_string()][..]),
+                    "subdomain exception must be preserved in DNR condition"
+                );
+            }
+            assert!(
+                !rule.condition.url_filter.contains("googlevideo.com"),
+                "protected domain must never be exported to DNR"
+            );
+        }
+        assert!(has_learned, "learned_rules.txt domain must be present in exported DNR JSON");
+        assert!(has_doubleclick, "doubleclick.net must be present in exported DNR JSON");
+
+        // Confirm .ytp-ad-player-overlay and .ytp-ad-module are excluded from cosmetic selectors
+        let yt_c = CString::new("https://www.youtube.com/watch?v=test").unwrap();
+        let yt_res = read_and_free_json(check_url(handle, yt_c.as_ptr(), yt_c.as_ptr(), ptr::null()));
+        assert!(!yt_res.blocked);
+        assert!(
+            !yt_res
+                .cosmetic_selectors
+                .iter()
+                .any(|s| s.contains(".ytp-ad-player-overlay") || s.contains(".ytp-ad-module")),
+            "YouTube ad player overlay selectors must be excluded from cosmetic rules, got: {:?}",
+            yt_res.cosmetic_selectors
+        );
+        assert!(
+            yt_res.cosmetic_selectors.contains(&".ad-banner".to_string()),
+            "general cosmetic rules must remain intact"
+        );
+
+        free_engine(handle);
+        let _ = fs::remove_dir_all(&rules_dir);
     }
 }
